@@ -382,13 +382,3 @@ The lab demonstrates how logical clocks and message metadata help a distributed 
 
 The implementation passed the supplied tests and published a public container image. Its limits are the in-memory state and the assignment's documented same-node concurrent-write case. Those limits are important when comparing this teaching implementation with a production distributed database.
 
-## Suggested order for a demonstration
-
-1. Introduce the three-node problem and explain why wall-clock timestamps are not enough.
-2. Show `say`, `deliver_to_peer`, and `receive` for chat and retry delivery.
-3. Show the clock update in `drain_waiting` and compare Lamport and vector clocks.
-4. Trace a reply held in `waiting` until the earlier question arrives.
-5. Show `put_value`, `before`, and `merge_version` and explain a concurrent write conflict.
-6. Show `transfer`, `start_snapshot`, and `receive_bank` for the solo bonus.
-7. Show the passing GitHub Actions run and the public package.
-8. State the known limits and explain why the design handles the tested cases.

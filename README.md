@@ -13,7 +13,7 @@ This report describes an in-memory distributed application made of three instanc
 
 The objective of the lab was to study event ordering and state coordination in a distributed system where machine clocks cannot be assumed to agree and network links can fail. The system must continue accepting local operations during a partition, retry communication after a failure, and preserve the meaning of messages and writes when they eventually arrive.
 
-<sub>In `node.py`, each process reads `NODE_ID` and `PEERS` from environment variables, keeps all state in memory (`clock`, `vector`, `messages`, `store`, `balance`, `snapshots`), maps peer hostnames to addresses in `peer_names`, and creates one `queue.Queue()` per peer in `outgoing`.</sub>
+<sub>Node startup: reads `NODE_ID` and `PEERS` from environment variables, maps peer names in `peer_names`, and creates one `queue.Queue()` per peer in `outgoing` so each channel stays independent.</sub>
 
 ```python
 NODE_ID = os.environ["NODE_ID"]
@@ -26,7 +26,7 @@ outgoing = {peer: queue.Queue() for peer in PEERS}
 
 The server uses Python's `ThreadingHTTPServer`. The `Handler` class maps HTTP paths and methods to the application logic. Shared state includes the clocks, chat log, pending messages, replicated store, balances, and snapshots. A lock protects these structures because requests can be handled by multiple threads at the same time.
 
-<sub>`deliver_to_peer` runs one worker loop per peer queue, reads messages in FIFO order via `pending.get()`, routes by `kind` to `/replicate`, `/bank`, or `/deliver`, retries on network errors with a 1-second timeout and 0.25-second backoff, and calls `pending.task_done()` only after a `200` response.</sub>
+<sub>Background peer sender: loops forever, pops one item at a time in FIFO order, routes by `kind` to `/replicate`, `/bank`, or `/deliver`, sends with a 1s timeout, and retries every 0.25s on failure until HTTP 200.</sub>
 
 ```python
 def deliver_to_peer(peer, pending):
@@ -55,7 +55,7 @@ def deliver_to_peer(peer, pending):
 
 The API provides `GET /health`, `POST /say`, and `GET /log`. A node records a locally sent message and then distributes it to its peers. The log contains the text, sender, Lamport timestamp, and vector clock.
 
-<sub>Under `lock`, `say` increments `clock` and `vector[NODE_ID]`, builds the message with `seen: dict(shown_counts)`, records `id` in `seen_ids`, appends the local log entry, increments `shown_counts[NODE_ID]`, drains any deliverable `waiting` messages, and enqueues the message for every peer. `receive` ignores duplicate `id` values and otherwise inserts into `waiting` before calling `drain_waiting()`.</sub>
+<sub>Local chat send: under `lock`, bumps Lamport and vector clocks, builds the message with `seen`, records `id` in `seen_ids` for deduplication, appends to `messages`, increments `shown_counts[NODE_ID]`, calls `drain_waiting()`, and enqueues to peers.</sub>
 
 ```python
 def say(text):
@@ -78,7 +78,7 @@ def say(text):
 
 Each chat message also carries a vector clock. A vector contains one counter per node and records the event history known to the sender.
 
-<sub>`before` returns `True` only when `left` is strictly dominated by `right` across the union of node keys (all `<=` and at least one `<`), so concurrent clocks return `False`; the actual `max` merge and `vector[NODE_ID] += 1` happen inside `drain_waiting` when a message is displayed.</sub>
+<sub>Strict vector comparison: returns `True` only when `left` is strictly before `right` across all keys (`<=` everywhere, `<` on at least one); concurrent clocks return `False`.</sub>
 
 ```python
 def before(left, right):
@@ -92,7 +92,7 @@ def before(left, right):
 
 A reply should not be displayed before the message that caused it. Network delays can cause a later message to arrive before an earlier dependency, so the receiver needs to delay display until the required messages are present.
 
-<sub>`drain_waiting` repeatedly selects one message from `waiting` whose `seen` map is satisfied by `shown_counts`, removes it from `waiting`, updates `clock = max(clock, ready["lamport"]) + 1` and `vector` (plus `vector[NODE_ID] += 1`), appends to `messages`, and increments `shown_counts[sender]` so newly unblocked replies can drain next.</sub>
+<sub>Causal hold buffer: keeps messages in `waiting` until `shown_counts` satisfies `seen`, then pops, merges Lamport and vector clocks (+ own counter), appends to `messages`, and increments `shown_counts[sender]` to unblock replies.</sub>
 
 ```python
 def drain_waiting():
@@ -118,7 +118,7 @@ def drain_waiting():
 
 Every node stores versions of each key. A version contains a value and a vector clock describing the write history for that key. The client supplies a context from a previous read when it writes.
 
-<sub>`merge_version` discards any incoming version whose vector clock equals or is `before` an existing version, and otherwise replaces all versions strictly `before` it while keeping concurrent versions; `put_value` sets `counter = max(write_counters.get(key, 0), vc.get(NODE_ID, 0)) + 1`, merges locally, and queues `kind: "write"` to all peers.</sub>
+<sub>Version merge: skips duplicate or older versions (`==` or `before`), otherwise drops everything strictly dominated by the incoming version and keeps concurrent ones.</sub>
 
 ```python
 def merge_version(key, version):
@@ -134,7 +134,7 @@ def merge_version(key, version):
 
 Part 5 combines the earlier mechanisms while the test randomly cuts and restores network links. It checks that messages and writes are delivered, duplicates are suppressed, causal message order is preserved, and replicated versions converge after recovery.
 
-<sub>During partitions, the inner loop in `deliver_to_peer` keeps retrying the head-of-queue request until HTTP `200`, while `seen_ids` (chat) and `bank_received` (transfers) keep retries idempotent; note that `receive_write` is also idempotent under `merge_version` for identical vector clocks, though `put_value` has the documented same-node concurrent-context limitation.</sub>
+<sub>Partition retry loop: keeps re-sending the head item until HTTP 200 (0.25s backoff), while `seen_ids` and `bank_received` keep retries safe from duplicates.</sub>
 
 ```python
         while True:
@@ -151,7 +151,7 @@ Part 5 combines the earlier mechanisms while the test randomly cuts and restores
 
 I completed this part as a solo bonus. Each of the three nodes starts with a balance of 1000. A snapshot records local balances and transfers that were still in flight across channels.
 
-<sub>`receive_bank` handles both `marker` (calling `start_snapshot(sid, sender)` to record balance and close `sender`'s channel) and `transfer` (deduplicating via `bank_received`, appending `amount` to `in_flight[sender]` for every snapshot where `sender` is not yet in `closed`, and then adding `amount` to `balance` so in-flight transfers are not double-counted).</sub>
+<sub>Bank message handler: `marker` closes the sender channel and starts the snapshot; `transfer` deduplicates by `id`, logs `amount` in `in_flight` for open snapshots, then updates `balance`.</sub>
 
 ```python
 def receive_bank(message):
@@ -174,7 +174,7 @@ def receive_bank(message):
 
 The Docker image packages the node program. GitHub Actions runs the tests and, after they pass on a push to `main`, publishes an image tagged with the full commit SHA to GitHub Packages.
 
-<sub>`Handler.do_POST` starts snapshots via `start_snapshot(sid)` and dispatches `/transfer`, `/bank`, `/say`, `/replicate`, and `/deliver` synchronously into the locked state helpers while outbound peer delivery happens asynchronously on daemon threads.</sub>
+<sub>Snapshot trigger endpoint: generates `sid`, calls `start_snapshot(sid)` under `lock` so balance and markers stay consistent, and returns `id`.</sub>
 
 ```python
         if self.path == "/snapshot":

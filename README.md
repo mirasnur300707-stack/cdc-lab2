@@ -1,5 +1,11 @@
 # Lab 2: Logical Clocks
 
+<details>
+<summary>My explanation</summary>
+<small>
+<p>The assignment builds a small distributed system made of three copies of one program. Each copy runs as a node, such as `node-a`, `node-b`, or `node-c`. Nodes exchange chat messages and replicated writes. The tests interrupt and restore network links to check behavior under failures</p>
+</small>
+</details>
 Three servers chat with each other and store the same data. Their wall clocks cannot be trusted and the
 network between them breaks. You write the server, and you use **logical clocks** to keep everything in the
 right order.
@@ -90,6 +96,17 @@ gRPC or your `rpc_lib.py` from Lab 1. Keep all data in memory.
 - Lamport clock: sending a message adds 1. Receiving one sets the clock to `max(own, received) + 1`.
 
 Test: `./test.sh -k part1`
+
+<details>
+<summary>My explanation</summary>
+<small>
+<p>In this part, I implemented chat between three server nodes. A client sends a message to <code>POST /say</code>. The node records it locally and returns a response. Then it sends the message to the other nodes through their outgoing queues.</p>
+<p>I used a separate queue and background worker for each peer. The worker sends messages in queue order. If a peer is unavailable, the request times out after one second and the worker retries later. This allows the node to respond to the client without waiting for every peer to be reachable.</p>
+<p>Each message has a unique ID. When a message arrives, <code>receive</code> checks whether its ID was already processed. If a retry sends the same message again, the receiver ignores the duplicate. This prevents duplicate log entries while the node is running.</p>
+<p>The Lamport clock is one integer per node. When a node sends a message, <code>say</code> increments its clock and puts that value in the message. When a received message is shown, <code>drain_waiting</code> updates the receiver's clock to <code>max(local clock, received clock) + 1</code>. This means a causally later event gets a greater timestamp.</p>
+<p>The node stores its chat log in memory. <code>GET /log</code> returns the messages this node has shown. The lock protects the clock and log because the HTTP server can process requests in multiple threads.</p>
+</small>
+</details>
 
 ## Part 2: Vector clocks
 

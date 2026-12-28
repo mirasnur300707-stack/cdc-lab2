@@ -2,7 +2,7 @@
 
 **Course:** Concurrent and Distributed Computing  
 **Assignment:** Lab 2 — Logical Clocks  
-**Student:** Miras Nurgazy, IT-2402  
+**Student:** Miras Nurgazy,IT-2402  
 **Work mode:** Individual. Part 6 was completed as the solo bonus.
 
 ## Abstract
@@ -85,3 +85,126 @@ The Docker image packages the node program. GitHub Actions runs the tests and, a
 The lab demonstrates how logical clocks and message metadata help a distributed system reason about order without relying on synchronized wall clocks. Lamport clocks provide a scalar timestamp. Vector clocks represent causal history and concurrency. The `seen` metadata enforces causal display order. Version clocks preserve concurrent writes during partitions. Retry queues support communication recovery, and Chandy-Lamport markers capture node state and messages in flight.
 
 The implementation passed the supplied tests and published a public container image. Its limits are the in-memory state and the assignment's documented same-node concurrent-write case. Those limits are important when comparing this teaching implementation with a production distributed database.
+
+## Suggested order for a demonstration
+
+1. Introduce the three-node problem and explain why wall-clock timestamps are not enough.
+2. Show `say`, `deliver_to_peer`, and `receive` for chat and retry delivery.
+3. Show the clock update in `drain_waiting` and compare Lamport and vector clocks.
+4. Trace a reply held in `waiting` until the earlier question arrives.
+5. Show `put_value`, `before`, and `merge_version` and explain a concurrent write conflict.
+6. Show `transfer`, `start_snapshot`, and `receive_bank` for the solo bonus.
+7. Show the passing GitHub Actions run and the public package.
+8. State the known limits and explain why the design handles the tested cases.
+
+## 10. Code evidence by part
+
+The following table maps each assignment part to the implementation in `node.py`. During the defense, I can open the listed function and explain the related code.
+
+| Part | Code to show | What the code demonstrates |
+|---|---|---|
+| 1. Chat and Lamport clock | `say`, `deliver_to_peer`, `receive` | Local log append, Lamport increment, per-peer delivery queue, retry, duplicate suppression |
+| 2. Vector clocks | `say`, `drain_waiting`, `before` | Sender clock snapshot, merge by component-wise maximum, causal comparison |
+| 3. Causal order | `say`, `receive`, `drain_waiting` | `seen` dependency counts and holding messages until dependencies are visible |
+| 4. Replicated store | `put_value`, `receive_write`, `before`, `merge_version` | Version creation, asynchronous replication, removal of older versions, preservation of concurrent versions |
+| 5. Chaos | `deliver_to_peer`, `receive`, `merge_version` | Retry after network failure, duplicate filtering, convergence after communication returns |
+| 6. Snapshot bonus | `transfer`, `start_snapshot`, `receive_bank`, `snapshot_result` | Balance changes, markers, in-flight transfer recording, snapshot response |
+| 7. Build and publish | `Dockerfile`, `compose.yml`, `.github/workflows/ci.yml`, `NOTES.md` | Container setup, automated tests, image publication, run instructions |
+
+### Part 1 code excerpt — sending and Lamport timestamp
+
+<small><p>This part of <code>say</code> creates the send event. It increments the Lamport clock and puts the message into the outgoing queues. The complete function also updates the vector clock and local log.</p></small>
+
+```python
+with lock:
+    clock += 1
+    vector[NODE_ID] += 1
+    message = {
+        "id": str(uuid.uuid4()),
+        "text": text,
+        "from": NODE_ID,
+        "lamport": clock,
+        "vc": dict(vector),
+        "seen": dict(shown_counts),
+    }
+    seen_ids.add(message["id"])
+    messages.append({k: message[k] for k in ("text", "from", "lamport", "vc")})
+    for pending in outgoing.values():
+        pending.put(message)
+```
+
+### Part 2 code excerpt — vector-clock merge
+
+<small><p>When a received message is displayed, the receiver merges every vector component using the maximum, then increments its own component for the receive event.</p></small>
+
+```python
+clock = max(clock, ready["lamport"]) + 1
+for node, count in ready["vc"].items():
+    vector[node] = max(vector.get(node, 0), count)
+vector[NODE_ID] += 1
+```
+
+### Part 3 code excerpt — causal dependency check
+
+<small><p>The message is ready only when the receiver has displayed all messages required by its <code>seen</code> map. Otherwise it remains in the waiting collection.</p></small>
+
+```python
+ready = next((m for m in waiting.values()
+              if all(shown_counts.get(n, 0) >= count
+                     for n, count in m["seen"].items())), None)
+if ready is None:
+    return
+```
+
+### Part 4 code excerpt — deciding which versions survive
+
+<small><p>The merge keeps concurrent versions. A version that is already represented or is older than a stored version is ignored. Versions older than the incoming version are removed.</p></small>
+
+```python
+versions = store.setdefault(key, [])
+vc = version["vc"]
+if any(v["vc"] == vc or before(vc, v["vc"]) for v in versions):
+    return
+store[key] = [v for v in versions if not before(v["vc"], vc)] + [version]
+```
+
+### Part 5 code excerpt — retrying an unavailable peer
+
+<small><p>The worker uses a timeout and retries the same queue item until it receives a successful response. The receiver's ID check makes repeated chat delivery safe while the node is running.</p></small>
+
+```python
+while True:
+    try:
+        with urllib.request.urlopen(request, timeout=1) as response:
+            if response.status == 200:
+                break
+    except (OSError, urllib.error.URLError):
+        pass
+    time.sleep(0.25)
+```
+
+### Part 6 code excerpt — recording an in-flight transfer
+
+<small><p>For each active snapshot, an incoming transfer is recorded on the channel while that channel is still open. The live balance is then updated.</p></small>
+
+```python
+for snap in snapshots.values():
+    if sender not in snap["closed"]:
+        snap["in_flight"][sender].append(message["amount"])
+balance += message["amount"]
+```
+
+### Part 7 evidence to show
+
+| Evidence | What it proves |
+|---|---|
+| Local terminal output with `14 passed` | The supplied local suite passed |
+| GitHub Actions run with green `test` and `publish` jobs | CI tests passed and the image publish job completed |
+| GitHub Packages page showing `cdc-lab2` as `Public` | The published image is publicly available |
+| `NOTES.md` in the repository | Run instructions, design decision, and bug-fix note are present |
+
+The screenshots should be genuine captures from the local test run and the user's GitHub pages. The assignment says not to put screenshots in `NOTES.md`, so keep evidence screenshots separately for the defense.
+
+## 11. Final conclusion
+
+The implementation combines logical ordering, reliable message delivery, causal display, replicated versions, failure testing, and a distributed snapshot. The test suite passed locally with 14 tests. GitHub Actions showed successful test and publish jobs, and the container package was verified as public. The design is an in-memory teaching implementation, with the same-node concurrent-write limitation described in the assignment.

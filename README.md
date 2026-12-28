@@ -1,7 +1,6 @@
 # Lab 2: Logical Clocks
 
 <details>
-<summary>My explanation</summary>
 <small>
 <p>The assignment builds a small distributed system made of three copies of one program. Each copy runs as a node, such as `node-a`, `node-b`, or `node-c`. Nodes exchange chat messages and replicated writes. The tests interrupt and restore network links to check behavior under failures</p>
 </small>
